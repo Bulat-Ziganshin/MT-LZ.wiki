@@ -4,34 +4,52 @@ Multi-threaded LZ match finder can be implemented in the following ways:
 2. Single-block incremental compression
 3. Block-sorting match finder
 
-1.1 Multiple independent blocks: data are split into, say, 64 MB blocks and every block is compressed independently by its own thread(s). Implemented in lzma2 and 4x4.
+# 1. Multi-block compression
 
-1.2 Multiple overlapped blocks: data are split into partially overlapped blcoks, say 64 MB including 16 MB overlap with preceding block. Each block is compressed independently, but the overlapped part is used only to build the index. This way compression is only 1.33x slower (actually the difference is even less since we only build index, skipping the remaining compression steps), while compression ratio is pretty close to that of single-block compression because 64 MB dictionary provides only slighlty more compression compared to 16 MB one.
+## 1.1 Multiple independent blocks
 
-2.0 M/t match finder distributes the work among multiple threads based on the hash value in each position. Say, if we are search 4+ byte strings, each thread should calculate hash of 4 bytes at each position. Then, if we use N match finding threads, thread #1 should process only positions with hash%N==0, thread #2 - only positions with hash%N==1 and so on. It's also possible that single master thread calculates hash value at every position and then distributes positions among N queues based on their hash value, so that each MF thread reads positions for process from its own queue.
+Data are split into, say, 64 MB blocks and every block is compressed independently by its own thread(s). Implemented in lzma2 and 4x4.
+
+## 1.2 Multiple overlapped blocks
+
+Data are split into partially overlapped blcoks, say 64 MB including 16 MB overlap with preceding block. Each block is compressed independently, but the overlapped part is used only to build the index. This way compression is only 1.33x slower (actually the difference is even less since we only build index, skipping the remaining compression steps), while compression ratio is pretty close to that of single-block compression because 64 MB dictionary provides only slighlty more compression compared to 16 MB one.
+
+# 2. Single-block incremental compression
+
+M/t match finder distributes the work among multiple threads based on the hash value in each position. Say, if we are search 4+ byte strings, each thread should calculate hash of 4 bytes at each position. Then, if we use N match finding threads, thread #1 should process only positions with hash%N==0, thread #2 - only positions with hash%N==1 and so on. It's also possible that single master thread calculates hash value at every position and then distributes positions among N queues based on their hash value, so that each MF thread reads positions for process from its own queue.
 
 This approach ensures that each thread may find match only among its "own" set of positions, making these threads independent on each other. Another master thread is required to join N queues of found matches into the single position-sorted queue of matches consumed by the next compression steps.
 
-2.1 Hash chain m/t match finder (as probably implemented in RAR5): the master thread goes through all positions, updating head[hash] and saving prev[pos]. At the same time it builds queue for each of N child threads, saving {pos,prev[pos]}. This allows every child thread to search for matches through the prev[] array.
+## 2.1 Hash chain m/t match finder (as probably implemented in RAR5)
 
-2.2 Hash table m/t match finder (as planned for Tornado2): all positions are distributed between N child threads based on the MOST SIGNIFICANT bits of hash. This means that the entire hash table is split into N segments, each dedicated to its own child thread.
+The master thread goes through all positions, updating head[hash] and saving prev[pos]. At the same time it builds queue for each of N child threads, saving {pos,prev[pos]}. This allows every child thread to search for matches through the prev[] array.
 
-2.3 Binary tree m/t match finder (it may be implemented in LZHAM): the main problem with BT MF as implemented in LZMA is direct correspondence between match position in the input data (dictionary) and node number in the binary tree (actually, it's the same number). This means that approach used for HC/HT match finders will lead to sharing of cache lines between multiple threads (i.e. cores), making such algorithm pretty slow.
+## 2.2 Hash table m/t match finder (as planned for Tornado2)
+
+All positions are distributed between N child threads based on the MOST SIGNIFICANT bits of hash. This means that the entire hash table is split into N segments, each dedicated to its own child thread.
+
+## 2.3 Binary tree m/t match finder (it may be implemented in LZHAM)
+
+The main problem with BT MF as implemented in LZMA is direct correspondence between match position in the input data (dictionary) and node number in the binary tree (actually, it's the same number). This means that approach used for HC/HT match finders will lead to sharing of cache lines between multiple threads (i.e. cores), making such algorithm pretty slow.
 
 So, we need to break this correspondence and use two different numbers for dictionary index and BT node index. While in LZMA each BT node contains only two numbers - indexes in dictionary/BT for left and right subtrees, the m/t algorithm will require three numbers - BT indexes for left and right subtrees and dictionary index corresponding to this BT node.
 
 ====================================================================================
 
-3.0 Block-sorting match finders were implemented in the lzma-based Radix compressor, zpaq and IMP from 90's.
+# 3. Block-sorting match finders were implemented in the lzma-based Radix compressor, zpaq and IMP from 90's
 
 Block-sorting match finders can be categorized in several ways. First criterion is the sorting key: full string (BWT style), N bytes (ST style), M-byte hash of N bytes, M<=N (HT style). Second criterion is the order of the following dictionary scan: either natural order or by sorted index. And third criterion is partioning - in order to reduce memory usage we can process only subset of all positions on every pass.
 
-3.1 Let's start from the primary sorting stage. We can perform full-string sorting with divsufsort, msufsort or bwtsort from CUDA NVBIO. zpaq employed divsufsort in its LZ match finder, probably other bwt sorting libraries can be modified in the same way.
+## 3.1 Primary sorting
+
+Let's start from the primary sorting stage. We can perform full-string sorting with divsufsort, msufsort or bwtsort from CUDA NVBIO. zpaq employed divsufsort in its LZ match finder, probably other bwt sorting libraries can be modified in the same way.
 
 Alternatively, we can sort by N bytes (either original data or N-byte hash of M bytes) using f.e. radix sort. Every pass of radix sort can process 16-20 bits of key on CPU and 4-5 bits on GPU. Stable radix sort requires two buffers, so overall memory usage is 2*(N+4)*dictsize, if dictionary position can be stored in 4 bytes. Alternatively, we can use unstable sorting by N+4 bytes (since the last 4 bytes represent unique position in the dictionary). Once sorting is done, we can compact sorted array leaving only 4-byte positions in the dictionary and, optionally, storing a bit flag for the positions where the key value changes.
 
 
-3.2 So, we got pos[] array of dictionary positions sorted in some way. Now we have two alternatives - scan dictionary in the order provided by this array or build inverse index order[pos] that maps every dictionary position to the corresponding pos[] element and scan dictionary in the natural order. Let's consider the second approach first since it's much more similar to the incremental match finders.
+## 3.2 Scan dictionary in the natural order
+
+So, we got pos[] array of dictionary positions sorted in some way. Now we have two alternatives - scan dictionary in the order provided by this array or build inverse index order[pos] that maps every dictionary position to the corresponding pos[] element and scan dictionary in the natural order. Let's consider the second approach first since it's much more similar to the incremental match finders.
 
 In this approach, we can split order[] into, say, 16 KB segments and process each segment with a separate task (i.e. job for a thread pool). This allows to employ arbitrary amount of threads (even thousands on GPU) while performing greedy, lazy, flexible or optimal match parsing. Moreover, matches found can be immediately compressed and sent to output, so we need only a fixed amount of RAM to hold the partially processed data.
 
@@ -47,7 +65,9 @@ BWT-style sorting allows to find longest match in 4 memory accesses (pos[]+order
 
 
 
-3.3 We can skip building of order[] entirely and scan dictionary in the order provided by pos[]. This means that dict[] will be accessed in the random order, but positions with similar strings will be accessed almost simultaneously. Therefore, on CPU, searches of any depth up to ~256 will be served from L1 cache, except for the initial load of dict[order[i]] that's easy to prefetch. Desktop CPU RAM can serve 50-100 millions of prefetches per second, while GeForce 980 Ti can read more 2 billions 128-byte memory lines per second, which are hard limits for this sort of match finder.
+## 3.3 Scan dictionary in the index order
+
+We can skip building of order[] entirely and scan dictionary in the order provided by pos[]. This means that dict[] will be accessed in the random order, but positions with similar strings will be accessed almost simultaneously. Therefore, on CPU, searches of any depth up to ~256 will be served from L1 cache, except for the initial load of dict[order[i]] that's easy to prefetch. Desktop CPU RAM can serve 50-100 millions of prefetches per second, while GeForce 980 Ti can read more 2 billions 128-byte memory lines per second, which are hard limits for this sort of match finder.
 
 Note that we cannot skip match bodies here, so we need to visit every position, storing its match list. Therefore, this approach is more appropriate for optimal match finder and require a lot of memory to store the match list for the entire dictionary - these are main drawbacks of such the method. My experiments show that match list for optimal parsing contains 1.5 entries/position at average, so the memory usage for the match list should be about 8*dictsize.
 
