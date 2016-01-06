@@ -12,7 +12,7 @@ Data are split into, say, 64 MB blocks and every block is compressed independent
 
 ## 1.2 Multiple overlapped blocks
 
-Data are split into partially overlapped blcoks, say 64 MB including 16 MB overlap with preceding block. Each block is compressed independently, but the overlapped part is used only to build the index. This way compression is only 1.33x slower (actually the difference is even less since we only build index, skipping the remaining compression steps), while compression ratio is pretty close to that of single-block compression because 64 MB dictionary provides only slighlty more compression compared to 16 MB one.
+Data are split into partially overlapped blocks, say 64 MB including 16 MB overlap with preceding block. Each block is compressed independently, but the overlapped part is used only to build the index. This way compression is only 1.33x slower (actually the difference is even less since we only build index, skipping the remaining compression steps), while compression ratio is pretty close to that of single-block compression because 64 MB dictionary provides only slighlty more compression compared to 16 MB one.
 
 # 2. Single-block incremental compression
 
